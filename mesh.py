@@ -1,19 +1,22 @@
 """Read static label meshes and intersect them with axis-aligned planes."""
 from __future__ import annotations
 
+from bisect import bisect_right
 from collections import defaultdict
 from dataclasses import dataclass, field
 from functools import cached_property, lru_cache
 from io import BytesIO, TextIOWrapper
+import math
 import struct
 import zlib
 
 import numpy as np
 
-from surface import SurfaceRenderer
+from surface import SurfaceRenderer, span_samples
 
 
 AXES = {"X": (0, 2, 1), "Y": (1, 0, 2), "Z": (2, 0, 1)}
+MAX_SLICES = 128
 FBX_MAGIC = b"Kaydara FBX Binary  \x00\x1a\x00"
 SCALARS = {"Y": "h", "C": "?", "B": "b", "I": "i", "L": "q", "F": "f", "D": "d"}
 ARRAYS = {"f": "<f4", "d": "<f8", "i": "<i4", "l": "<i8", "b": "u1", "c": "i1"}
@@ -477,6 +480,114 @@ def cut_mesh(mesh, axis, position, tolerance):
     return trace_contours(segments, tolerance)
 
 
+def paint_cut_region(mask, rings):
+    """Rasterize one label's closed paths with the same even-odd fill as the figure."""
+    start = np.concatenate(rings)
+    end = np.concatenate([np.roll(ring, -1, axis=0) for ring in rings])
+    delta = end - start
+    low, high = np.ceil(np.sort([start[:, 1], end[:, 1]], axis=0) - .5).astype(int)
+    edge, row = span_samples(low, high, mask.shape[0])
+    if not len(row):
+        return
+    x = start[edge, 0] + (row + .5 - start[edge, 1]) * delta[edge, 0] / delta[edge, 1]
+    order = np.lexsort((x, row))
+    left, right = np.ceil(x[order].reshape(-1, 2).T - .5).astype(int)
+    span, col = span_samples(left, right, mask.shape[1])
+    mask[row[order[::2]][span], col] = True
+
+
+def dilate_cut_mask(mask, radius):
+    """Expand covered pixels by a disk of the given radius."""
+    columns = np.arange(mask.shape[1], dtype=np.int32)
+    left = np.maximum.accumulate(np.where(mask, columns, -radius - 1), axis=1)
+    right = np.minimum.accumulate(np.where(mask, columns, len(columns) + radius)[:, ::-1], axis=1)[:, ::-1]
+    distances = np.minimum(columns - left, right - columns)
+    expanded = distances <= radius
+    for offset in range(1, radius + 1):
+        reach = math.isqrt(radius * radius - offset * offset)
+        covered = distances <= reach
+        expanded[offset:] |= covered[:-offset]
+        expanded[:-offset] |= covered[offset:]
+    return expanded
+
+
+def fill_cut_interior(mask):
+    """Fill the space bounded by the outer contour, keeping exterior gaps open."""
+    transitions = np.diff(~mask, axis=1, prepend=False, append=False)
+    runs = [np.flatnonzero(row).tolist() for row in transitions]
+    starts = [row[::2] for row in runs]
+    ends = [row[1::2] for row in runs]
+    interior = np.ones_like(mask)
+    pending = [(0, 0)]
+    visited = {(0, 0)}
+    while pending:
+        row, index = pending.pop()
+        left, right = starts[row][index], ends[row][index]
+        interior[row, left:right] = False
+        for neighbor in (row - 1, row + 1):
+            if not 0 <= neighbor < len(runs):
+                continue
+            first = bisect_right(ends[neighbor], left)
+            for index in range(first, len(starts[neighbor])):
+                if starts[neighbor][index] >= right:
+                    break
+                key = (neighbor, index)
+                if key not in visited:
+                    visited.add(key)
+                    pending.append(key)
+    return interior
+
+
+def cut_outline(section):
+    """Trace an opaque slice backing from the union of its label contours."""
+    shapes = [[ring for ring in contour.closed if len(ring) >= 3] for contour in section.values()]
+    rings = [ring for shape in shapes for ring in shape]
+    if not rings:
+        return ()
+    points = np.concatenate(rings)
+    low, high = points.min(axis=0), points.max(axis=0)
+    span = high - low
+    if not span.max():
+        return ()
+    unit = span.max()
+    resolution = 512
+    width, height = np.ceil(span / unit * resolution).astype(int) + 8
+    mask = np.zeros((height, width), dtype=bool)
+    for shape in shapes:
+        if shape:
+            paint_cut_region(mask, [(ring - low) / unit * resolution + 4 for ring in shape])
+
+    # Atlas label meshes can leave openings to the exterior even across a solid slice.
+    # Close those gaps with a round kernel before filling the inferred interior.
+    radius = round(resolution * .055)
+    padded = np.pad(mask, radius)
+    expanded = dilate_cut_mask(padded, radius)
+    closed = ~dilate_cut_mask(~expanded, radius)
+    mask |= closed[radius:-radius, radius:-radius]
+    mask = fill_cut_interior(mask).astype(np.uint8)
+
+    # Marching squares follows the boundary between covered and empty raster samples.
+    north, east, south, west = (.5, 0), (1, .5), (.5, 1), (0, .5)
+    edges = ((), ((north, west),), ((north, east),), ((west, east),), ((east, south),),
+             ((north, west), (east, south)), ((north, south),), ((west, south),), ((west, south),),
+             ((north, south),), ((north, east), (west, south)), ((east, south),), ((west, east),),
+             ((north, east),), ((north, west),))
+    cases = mask[:-1, :-1] + 2 * mask[:-1, 1:] + 4 * mask[1:, 1:] + 8 * mask[1:, :-1]
+    segments = []
+    for code, pairs in enumerate(edges[1:], 1):
+        y, x = np.nonzero(cases == code)
+        cells = np.column_stack((x, y))[:, None, :]
+        segments.extend(cells + np.asarray(pair) for pair in pairs)
+    traced = trace_contours(np.concatenate(segments), .25)
+    outline = []
+    for ring in traced.closed:
+        incoming = ring - np.roll(ring, 1, axis=0)
+        outgoing = np.roll(ring, -1, axis=0) - ring
+        corners = incoming[:, 0] * outgoing[:, 1] != incoming[:, 1] * outgoing[:, 0]
+        outline.append((ring[corners] - 3.5) / resolution * unit + low)
+    return tuple(outline)
+
+
 class Model:
     def __init__(self, filename, data):
         self.filename = filename
@@ -499,12 +610,16 @@ class Model:
         if not np.isfinite(extent).all() or extent.max() <= 0:
             raise ValueError("模型没有可用的空间尺寸。")
         self.tolerance = max(extent.max() * 1e-8, np.max(np.abs(self.bounds)) * 1e-14)
-        self.cut = lru_cache(maxsize=48)(self._cut)
+        self.cut = lru_cache(maxsize=MAX_SLICES)(self._cut)
+        self.cut_outline = lru_cache(maxsize=MAX_SLICES)(self._cut_outline)
         self.surface = SurfaceRenderer(self.meshes, self.bounds)
 
     def _cut(self, axis, position):
         return {index: result for index, mesh in enumerate(self.meshes)
                 if (result := cut_mesh(mesh, axis, position, self.tolerance)).closed or result.open}
+
+    def _cut_outline(self, axis, position):
+        return cut_outline(self.cut(axis, position))
 
     def metadata(self):
         return {

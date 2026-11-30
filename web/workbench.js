@@ -19,18 +19,20 @@ const axes = [...document.querySelectorAll("[data-axis]")];
 const modes = [...document.querySelectorAll("[data-mode]")];
 const inspectorTabs = [...document.querySelectorAll("[data-inspector]")];
 const exportButtons = [...document.querySelectorAll("[data-export]")];
+const nativeExport = window.webkit?.messageHandlers?.saveExport;
 const paletteNames = { atlas: "自然图谱", mineral: "矿物冷调", histology: "染色柔调", bright: "高对比色" };
 const frameColors = ["#319989", "#688ec3", "#9b78bc", "#d2915c", "#c56c93", "#75a77c"];
 const a1Focus = new Set(["7m_(PGm)", "FST", "LIPd", "LIPv", "MIP", "MST", "MT", "PIP",
   "V1", "V2", "V3A", "V3d", "V3v", "V4", "V4v", "V6", "V6Ad", "V6Av"]);
 const state = {
   model: null, palettes: {}, saved: {}, palette: "atlas", paletteKey: "atlas",
-  colors: {}, active: new Set(), axis: "Z", positions: [], sections: [], mode: "model", maxSlices: 24,
+  colors: {}, active: new Set(), axis: "Z", positions: [], sections: [], mode: "model", maxSlices: 128,
   locator: "all", detailSlice: 0, styleSlice: 0, sliceStyles: {X: new Map(), Y: new Map(), Z: new Map()},
   cameras: {model: {...cameraDefaults.model}, stack: {...cameraDefaults.stack}},
   frames: {model: {zoom: 1, panX: 0, panY: 0}, stack: {zoom: 1, panX: 0, panY: 0}},
   drag: null, panTool: false, ignoreViewClick: false,
   spacing: {model: 1, stack: 1},
+  occlusionFill: null, occlusionFillDefaults: {},
   samplingRanges: {}, samplingDraft: null,
   axisPositions: {}, renderRevision: 0, orbitRevision: -1, renderTimer: 0, rendering: false, pendingFigure: null,
 };
@@ -468,7 +470,8 @@ function updateSamplingSelection() {
     if (!input.checked) unchecked++;
   }
   $("sampling-selected").textContent = `已选 ${picked.size} / ${grid.count.toLocaleString("zh-CN")} 个位置`;
-  $("sampling-select-group").disabled = !unchecked || unchecked > available;
+  $("sampling-select-group").disabled = grid.count <= state.maxSlices
+    ? picked.size === grid.count : !unchecked || unchecked > available;
   $("sampling-clear").disabled = !picked.size;
   $("sampling-apply").disabled = !picked.size;
 }
@@ -490,7 +493,7 @@ function renderSamplingPage() {
   }
   $("sampling-positions").replaceChildren(choices);
   $("sampling-pages").hidden = grid.count <= samplingPageSize;
-  $("sampling-select-group").textContent = grid.count <= samplingPageSize ? "全选" : "选中本组";
+  $("sampling-select-group").textContent = grid.count <= state.maxSlices ? "全选" : "选中本组";
   $("sampling-prev").disabled = page === 0;
   $("sampling-next").disabled = end === grid.count;
   $("sampling-jump").max = String(grid.count);
@@ -579,12 +582,22 @@ function syncSpacingControl() {
   const showSpacing = expanded || state.mode === "stack";
   $("spacing-controls").hidden = !showSpacing;
   $("xray-controls").hidden = !(state.mode === "model" && state.locator !== null);
+  const occlusion = $("occlusion").checked;
+  $("xray-control").hidden = occlusion;
+  $("occlusion-controls").hidden = state.mode === "model" && state.locator === null;
+  $("occlusion-fill-controls").hidden = !occlusion;
   $("spacing-hint").textContent = expanded ? "展开后，同号虚线框标出切片原位。" : "1× 为原位，切面沿所选轴展开。";
   if (showSpacing) {
     const spacing = state.spacing[state.mode];
     $("spacing").value = spacing;
     $("spacing-value").textContent = `${spacing}×`;
   }
+}
+
+function syncOcclusionFill() {
+  const fill = state.occlusionFill ?? state.occlusionFillDefaults[$("theme").value];
+  if (fill) $("occlusion-fill").value = fill;
+  $("reset-occlusion-fill").disabled = state.occlusionFill === null;
 }
 
 function syncMode() {
@@ -679,7 +692,7 @@ function options(title = "") {
     elevation: Number($("elevation").value),
     spacing: Number($("spacing").value), outline: $("outline").checked,
     locator: typeof state.locator === "number" ? state.positions.indexOf(state.locator) : state.locator,
-    xray: $("xray").checked,
+    xray: $("xray").checked, occlusion: $("occlusion").checked, occlusion_fill: state.occlusionFill,
     model_colors: $("model-color-scope").value === "both",
     slice_edges: $("slice-edges").checked,
     slice_styles: state.positions.flatMap((position, index) => {
@@ -996,7 +1009,32 @@ async function importModel(file) {
   }
 }
 
-function download(blob, filename) {
+function encodeExportChunk(chunk) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result.slice(reader.result.indexOf(",") + 1));
+    reader.onerror = () => reject(reader.error ?? new Error("无法读取导出数据。"));
+    reader.readAsDataURL(chunk);
+  });
+}
+
+async function download(blob, filename) {
+  if (nativeExport) {
+    const token = await nativeExport.postMessage({action: "begin", filename});
+    if (!token) return false;
+    try {
+      const chunkSize = 512 * 1024;
+      for (let offset = 0; offset < blob.size; offset += chunkSize) {
+        const data = await encodeExportChunk(blob.slice(offset, offset + chunkSize));
+        await nativeExport.postMessage({action: "append", token, data});
+      }
+      await nativeExport.postMessage({action: "finish", token});
+    } catch (error) {
+      await nativeExport.postMessage({action: "cancel", token}).catch(() => {});
+      throw error;
+    }
+    return true;
+  }
   const url = URL.createObjectURL(blob);
   const anchor = element("a");
   anchor.href = url;
@@ -1005,6 +1043,7 @@ function download(blob, filename) {
   anchor.click();
   anchor.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
+  return true;
 }
 
 async function toPng(svg, scale) {
@@ -1014,13 +1053,17 @@ async function toPng(svg, scale) {
     image.src = url;
     await image.decode();
     const canvas = element("canvas");
-    canvas.width = image.naturalWidth * scale;
-    canvas.height = image.naturalHeight * scale;
+    const {naturalWidth, naturalHeight} = image;
+    // Keep tall slice grids within the browser's canvas dimensions and pixel budget.
+    const zoom = Math.min(scale, 16384 / Math.max(naturalWidth, naturalHeight),
+      Math.sqrt(32 * 1024 ** 2 / (naturalWidth * naturalHeight)));
+    canvas.width = Math.floor(naturalWidth * zoom);
+    canvas.height = Math.floor(naturalHeight * zoom);
     const context = canvas.getContext("2d");
     if (!context) throw new Error("无法创建位图，请使用 SVG 或较低的分辨率。");
     context.drawImage(image, 0, 0, canvas.width, canvas.height);
     return await new Promise((resolve, reject) => canvas.toBlob((blob) => {
-      if (blob) resolve(blob);
+      if (blob) resolve({blob, reducedWidth: zoom < scale ? canvas.width : null});
       else reject(new Error("无法生成 PNG，请降低分辨率或下载 SVG。"));
     }, "image/png"));
   } finally {
@@ -1037,16 +1080,18 @@ async function exportFigure(format) {
   const suffix = `${payload.axis}-${payload.mode}-${payload.positions.length}slices`;
   try {
     const response = await figureRequest(format === "zip" ? "bundle" : "figure", payload);
-    let blob;
+    let blob, reducedWidth;
     if (format === "zip") {
       blob = await response.blob();
     } else {
       const {svg} = await response.json();
-      blob = format === "svg" ? new Blob([svg], {type: "image/svg+xml;charset=utf-8"})
-        : await toPng(svg, Number($("png-scale").value));
+      if (format === "svg") blob = new Blob([svg], {type: "image/svg+xml;charset=utf-8"});
+      else ({blob, reducedWidth} = await toPng(svg, Number($("png-scale").value)));
     }
-    download(blob, `${filename}-${suffix}.${format}`);
-    status.textContent = `${format.toUpperCase()} 导出文件已生成。`;
+    const saved = await download(blob, `${filename}-${suffix}.${format}`);
+    if (!saved) status.textContent = "已取消保存。";
+    else if (reducedWidth) status.textContent = `PNG 已导出，长图宽度调整为 ${reducedWidth} px。`;
+    else status.textContent = `${format.toUpperCase()} 导出文件已${nativeExport ? "保存" : "生成"}。`;
   } catch (error) {
     status.textContent = error.message;
   } finally {
@@ -1171,8 +1216,8 @@ async function exportCoordinates() {
   try {
     const response = await figureRequest("labels", {id: state.model.id});
     const filename = state.model.filename.replace(/\.[^.]+$/, "").replace(/[<>:"/\\|?*]/g, "_");
-    download(await response.blob(), `${filename}-label-coordinates.csv`);
-    status.textContent = "标签坐标 CSV 已生成。";
+    const saved = await download(await response.blob(), `${filename}-label-coordinates.csv`);
+    status.textContent = saved ? `标签坐标 CSV 已${nativeExport ? "保存" : "生成"}。` : "已取消保存。";
   } catch (error) {
     status.textContent = error.message;
   } finally {
@@ -1249,9 +1294,27 @@ for (const [id, decoration] of [["opacity", "%"], ["spacing", "×"], ["angle", "
   });
   if (camera) $(id).addEventListener("change", scheduleFigure);
 }
-for (const id of ["theme", "outline", "guides", "legend", "xray", "slice-edges", "model-color-scope"]) {
+for (const id of ["outline", "guides", "legend", "xray", "slice-edges", "model-color-scope"]) {
   $(id).addEventListener("change", scheduleFigure);
 }
+$("theme").addEventListener("change", () => {
+  syncOcclusionFill();
+  scheduleFigure();
+});
+$("occlusion").addEventListener("change", () => {
+  syncSpacingControl();
+  scheduleFigure();
+});
+$("occlusion-fill").addEventListener("input", (event) => {
+  state.occlusionFill = event.target.value;
+  $("reset-occlusion-fill").disabled = false;
+  scheduleFigure();
+});
+$("reset-occlusion-fill").addEventListener("click", () => {
+  state.occlusionFill = null;
+  syncOcclusionFill();
+  scheduleFigure();
+});
 
 $("open-slice-styles").addEventListener("click", openSliceStyles);
 $("slice-style-alias").addEventListener("change", saveSliceAlias);
@@ -1335,10 +1398,12 @@ $("sampling-positions").addEventListener("change", (event) => {
   updateSamplingSelection();
 });
 $("sampling-select-group").addEventListener("click", () => {
-  const {picked} = state.samplingDraft;
-  for (const input of $("sampling-positions").querySelectorAll("input")) {
-    if (picked.size === state.maxSlices) break;
-    picked.add(Number(input.dataset.sampleIndex));
+  const {grid, picked, page} = state.samplingDraft;
+  const selectAll = grid.count <= state.maxSlices;
+  const first = selectAll ? 0 : page * samplingPageSize;
+  const end = selectAll ? grid.count : Math.min(grid.count, first + samplingPageSize);
+  for (let index = first; index < end; index++) {
+    picked.add(index);
   }
   updateSamplingSelection();
 });
@@ -1500,6 +1565,8 @@ async function start() {
     const config = await response.json();
     state.palettes = config.palettes;
     state.maxSlices = config.max_slices;
+    state.occlusionFillDefaults = config.occlusion_fill_defaults ?? {};
+    syncOcclusionFill();
     if (config.model) loadModel(config.model);
     else emptyPreview("导入 FBX 或 OBJ 模型开始切片。");
   } catch (error) {

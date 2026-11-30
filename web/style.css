@@ -133,7 +133,7 @@ input[type=range] { width: 100%; height: 26px; margin: 2px 0 0; }
 .viewer-foot .between { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .ruler { position: relative; margin: 13px 6px 9px; min-height: 12px; border-top: 1px solid var(--line-strong); background: repeating-linear-gradient(90deg, #b7c6bd 0 1px, transparent 1px 5%) 0 0 / 100% 5px no-repeat; }
 .marker { position: absolute; left: calc(var(--position) * 1%); top: -5px; width: 9px; height: 9px; background: var(--marker); border: 1px solid #fff; box-shadow: 0 0 0 1px #79938b; border-radius: 2px; transform: translateX(-50%); }
-.slice-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.slice-list { display: flex; flex-wrap: wrap; gap: 6px; max-height: 164px; overflow: auto; scrollbar-width: thin; }
 #open-slice-styles { margin-top: 5px; }
 .slice-chip { display: inline-flex; align-items: center; gap: 5px; padding: 0 6px 0 8px; min-height: 28px; max-width: 100%; border: 1px solid var(--line); border-radius: 6px; background: #fff; font-size: 11px; font-variant-numeric: tabular-nums; }
 .slice-chip-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -166,6 +166,9 @@ input[type=range] { width: 100%; height: 26px; margin: 2px 0 0; }
 .appearance input[type=range] { display: block; }
 .toggle { min-height: 31px; margin-top: 5px; display: flex; gap: 6px; align-items: center; cursor: pointer; font-size: 12px; }
 .toggle input { margin: 0 2px 0 0; width: 15px; height: 15px; }
+.occlusion-fill { margin-top: 7px; }
+.occlusion-fill .field-label { margin: 0; }
+.occlusion-fill .quick { align-items: center; }
 
 dialog { color: var(--ink); background: var(--paper); width: min(460px, calc(100% - 26px)); padding: 21px; border-radius: 14px; border: 1px solid var(--line-strong); box-shadow: 0 16px 62px #183a3544; }
 dialog::backdrop { background: #16302c72; }

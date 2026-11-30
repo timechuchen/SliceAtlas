@@ -2,7 +2,9 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <WebKit/WebKit.h>
 
-@interface SliceAtlas : NSObject <NSApplicationDelegate, WKUIDelegate, WKNavigationDelegate, WKDownloadDelegate>
+typedef void (^ExportReply)(id result, NSString *errorMessage);
+
+@interface SliceAtlas : NSObject <NSApplicationDelegate, WKUIDelegate, WKNavigationDelegate, WKScriptMessageHandlerWithReply>
 @property (nonatomic) NSWindow *window;
 @property (nonatomic) WKWebView *webView;
 @property (nonatomic) NSTask *engine;
@@ -10,7 +12,10 @@
 @property (nonatomic) NSPipe *engineOutput;
 @property (nonatomic) NSMutableData *startupOutput;
 @property (nonatomic) NSURL *workbenchURL;
-@property (nonatomic) NSMapTable<WKDownload *, NSArray<NSURL *> *> *exports;
+@property (nonatomic) NSString *exportToken;
+@property (nonatomic) NSFileHandle *exportFile;
+@property (nonatomic) NSURL *exportStaging;
+@property (nonatomic) NSURL *exportDestination;
 @end
 
 @implementation SliceAtlas
@@ -72,7 +77,6 @@
 
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
     [self installMenus];
-    self.exports = [NSMapTable strongToStrongObjectsMapTable];
     self.window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 1280, 850)
                                             styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
                                                       NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable
@@ -95,10 +99,9 @@
 - (void)applicationWillTerminate:(NSNotification *)notification {
     [self.engineInput.fileHandleForWriting closeFile];
     self.engineOutput.fileHandleForReading.readabilityHandler = nil;
-    NSFileManager *files = NSFileManager.defaultManager;
-    for (NSArray<NSURL *> *locations in self.exports.objectEnumerator) {
-        [files removeItemAtURL:locations[0] error:nil];
-    }
+    [self.webView.configuration.userContentController removeScriptMessageHandlerForName:@"saveExport"
+        contentWorld:WKContentWorld.pageWorld];
+    [self clearExport];
 }
 
 - (void)startEngine {
@@ -154,6 +157,8 @@
         self.startupOutput = nil;
         WKWebViewConfiguration *configuration = [WKWebViewConfiguration new];
         configuration.preferences.elementFullscreenEnabled = YES;
+        [configuration.userContentController addScriptMessageHandlerWithReply:self
+            contentWorld:WKContentWorld.pageWorld name:@"saveExport"];
         self.webView = [[WKWebView alloc] initWithFrame:self.window.contentView.bounds configuration:configuration];
         self.webView.navigationDelegate = self;
         self.webView.UIDelegate = self;
@@ -175,16 +180,18 @@
     [self showStatus:[NSString stringWithFormat:@"无法打开本地工作台。\n%@", error.localizedDescription] loading:NO];
 }
 
+- (void)webView:(WKWebView *)webView didStartProvisionalNavigation:(WKNavigation *)navigation {
+    if (self.exportFile) [self clearExport];
+}
+
+- (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView {
+    [self clearExport];
+}
+
 - (void)webView:(WKWebView *)webView decidePolicyForNavigationAction:(WKNavigationAction *)action
     decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
-    NSURL *url = action.request.URL;
-    NSString *blobPrefix = [@"blob:" stringByAppendingString:self.workbenchURL.absoluteString];
-    if (action.shouldPerformDownload && [self isWorkbenchURL:action.sourceFrame.request.URL] &&
-        ([self isWorkbenchURL:url] || [url.absoluteString hasPrefix:blobPrefix])) {
-        decisionHandler(WKNavigationActionPolicyDownload);
-    } else {
-        decisionHandler([self isWorkbenchURL:url] ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
-    }
+    decisionHandler([self isWorkbenchURL:action.request.URL]
+        ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
 }
 
 - (void)webView:(WKWebView *)webView runOpenPanelWithParameters:(WKOpenPanelParameters *)parameters
@@ -203,60 +210,111 @@
     }];
 }
 
-- (void)webView:(WKWebView *)webView navigationAction:(WKNavigationAction *)action didBecomeDownload:(WKDownload *)download {
-    download.delegate = self;
-}
-
-- (void)download:(WKDownload *)download decideDestinationUsingResponse:(NSURLResponse *)response
-    suggestedFilename:(NSString *)filename completionHandler:(void (^)(NSURL *))completion {
+- (void)beginExportNamed:(NSString *)filename reply:(ExportReply)reply {
+    if (self.exportToken) {
+        reply(nil, @"请先完成当前文件的保存。");
+        return;
+    }
+    if (![filename isKindOfClass:NSString.class] || !filename.length ||
+        ![filename isEqualToString:filename.lastPathComponent]) {
+        reply(nil, @"导出文件名无效。");
+        return;
+    }
+    NSString *token = NSUUID.UUID.UUIDString;
+    self.exportToken = token;
     NSSavePanel *panel = [NSSavePanel savePanel];
     panel.title = @"保存导出文件";
-    panel.nameFieldStringValue = filename.lastPathComponent;
+    panel.nameFieldStringValue = filename;
     panel.canCreateDirectories = YES;
     [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse result) {
-        NSURL *destination = result == NSModalResponseOK ? panel.URL : nil;
-        if (!destination) {
-            completion(nil);
+        if (![self.exportToken isEqualToString:token]) {
+            reply(nil, @"保存会话已结束。");
             return;
         }
-        NSString *name = [NSString stringWithFormat:@".slice-atlas-%@.tmp", NSUUID.UUID.UUIDString];
+        NSURL *destination = result == NSModalResponseOK ? panel.URL : nil;
+        if (!destination) {
+            [self clearExport];
+            reply(NSNull.null, nil);
+            return;
+        }
+        NSString *name = [NSString stringWithFormat:@".slice-atlas-%@.tmp", token];
         NSURL *staging = [destination.URLByDeletingLastPathComponent URLByAppendingPathComponent:name];
-        [self.exports setObject:@[staging, destination] forKey:download];
-        completion(staging);
+        NSError *error = nil;
+        if ([[NSData data] writeToURL:staging options:NSDataWritingWithoutOverwriting error:&error]) {
+            self.exportStaging = staging;
+            self.exportFile = [NSFileHandle fileHandleForWritingToURL:staging error:&error];
+        }
+        if (!self.exportFile) {
+            [self clearExport];
+            reply(nil, error.localizedDescription ?: @"无法创建导出文件。");
+            return;
+        }
+        self.exportDestination = destination;
+        reply(token, nil);
     }];
 }
 
-- (void)showExportError:(NSError *)error {
-    NSAlert *alert = [NSAlert new];
-    alert.messageText = @"无法保存导出文件";
-    alert.informativeText = error.localizedDescription;
-    [alert beginSheetModalForWindow:self.window completionHandler:nil];
+- (void)clearExport {
+    [self.exportFile closeAndReturnError:nil];
+    self.exportFile = nil;
+    if (self.exportStaging) [NSFileManager.defaultManager removeItemAtURL:self.exportStaging error:nil];
+    self.exportStaging = nil;
+    self.exportDestination = nil;
+    self.exportToken = nil;
 }
 
-- (void)downloadDidFinish:(WKDownload *)download {
-    NSArray<NSURL *> *locations = [self.exports objectForKey:download];
-    if (!locations) return;
-    [self.exports removeObjectForKey:download];
-    NSURL *staging = locations[0];
-    NSURL *destination = locations[1];
-    NSFileManager *files = NSFileManager.defaultManager;
+- (void)finishExport:(ExportReply)reply {
     NSError *error = nil;
-    BOOL saved = [files fileExistsAtPath:destination.path]
-        ? [files replaceItemAtURL:destination withItemAtURL:staging backupItemName:nil
-                           options:0 resultingItemURL:nil error:&error]
-        : [files moveItemAtURL:staging toURL:destination error:&error];
-    if (!saved) {
-        [files removeItemAtURL:staging error:nil];
-        [self showExportError:error];
+    BOOL closed = [self.exportFile closeAndReturnError:&error];
+    self.exportFile = nil;
+    NSFileManager *files = NSFileManager.defaultManager;
+    BOOL saved = NO;
+    if (closed) {
+        NSURL *destination = self.exportDestination;
+        NSURL *staging = self.exportStaging;
+        saved = [files fileExistsAtPath:destination.path]
+            ? [files replaceItemAtURL:destination withItemAtURL:staging backupItemName:nil
+                               options:0 resultingItemURL:nil error:&error]
+            : [files moveItemAtURL:staging toURL:destination error:&error];
     }
+    [self clearExport];
+    if (saved) reply(@YES, nil);
+    else reply(nil, error.localizedDescription ?: @"无法保存导出文件。");
 }
 
-- (void)download:(WKDownload *)download didFailWithError:(NSError *)error resumeData:(NSData *)resumeData {
-    NSArray<NSURL *> *locations = [self.exports objectForKey:download];
-    if (!locations) return;
-    [self.exports removeObjectForKey:download];
-    [NSFileManager.defaultManager removeItemAtURL:locations[0] error:nil];
-    [self showExportError:error];
+- (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message
+    replyHandler:(ExportReply)reply {
+    if (message.webView != self.webView || !message.frameInfo.mainFrame ||
+        ![self isWorkbenchURL:message.frameInfo.request.URL] || ![message.body isKindOfClass:NSDictionary.class]) {
+        reply(nil, @"导出请求无效。");
+        return;
+    }
+    NSDictionary *body = message.body;
+    id action = body[@"action"];
+    if ([action isEqual:@"begin"]) {
+        [self beginExportNamed:body[@"filename"] reply:reply];
+    } else if (!self.exportFile || ![self.exportToken isEqual:body[@"token"]]) {
+        reply(nil, @"保存会话已结束。");
+    } else if ([action isEqual:@"append"]) {
+        NSString *encoded = body[@"data"];
+        // Keep the decoder bounded to one 512 KiB chunk sent by the workbench.
+        NSData *data = [encoded isKindOfClass:NSString.class] && encoded.length <= 4 * ((512 * 1024 + 2) / 3)
+            ? [[NSData alloc] initWithBase64EncodedString:encoded options:0] : nil;
+        NSError *error = nil;
+        if (data.length && [self.exportFile writeData:data error:&error]) {
+            reply(@YES, nil);
+        } else {
+            [self clearExport];
+            reply(nil, error.localizedDescription ?: @"无法写入导出文件。");
+        }
+    } else if ([action isEqual:@"finish"]) {
+        [self finishExport:reply];
+    } else if ([action isEqual:@"cancel"]) {
+        [self clearExport];
+        reply(@YES, nil);
+    } else {
+        reply(nil, @"导出请求无效。");
+    }
 }
 
 @end

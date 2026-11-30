@@ -15,8 +15,8 @@ from uuid import uuid4
 import webbrowser
 import zlib
 
-from figures import MAX_SLICES, PALETTES, Options, browser_scene, bundle, draw, label_coordinates, palette_colors
-from mesh import Model
+from figures import OCCLUSION_FILL_DEFAULTS, PALETTES, Options, browser_scene, bundle, draw, label_coordinates, palette_colors
+from mesh import MAX_SLICES, Model
 
 
 ROOT = Path(__file__).resolve().parent
@@ -102,7 +102,8 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/start":
             key = self.server.default
             self.json({"model": self.source(self.server.get_model(key), key),
-                       "palettes": PALETTES, "max_slices": MAX_SLICES})
+                       "palettes": PALETTES, "max_slices": MAX_SLICES,
+                       "occlusion_fill_defaults": OCCLUSION_FILL_DEFAULTS})
         elif path == "/api/preview-mesh":
             key = parse_qs(url.query).get("id", [""])[0]
             model = self.server.get_model(key)

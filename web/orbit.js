@@ -101,6 +101,13 @@ function orbitPath(ctx, points, closed) {
   if (closed) ctx.closePath();
 }
 
+function drawOrbitFrame(ctx, color, points) {
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1.13;
+  orbitPath(ctx, points, true);
+  ctx.stroke();
+}
+
 function drawOrbitCuts(ctx, scene, basis, screen, zoom, box, canvas) {
   const [right, down, near] = basis;
   const [a, u, v] = scene.axis;
@@ -150,41 +157,56 @@ function drawOrbitCuts(ctx, scene, basis, screen, zoom, box, canvas) {
     ctx.globalAlpha = 1;
   }
 
-  const sorted = [...scene.planes].sort((p, q) => (p.position - q.position) * near[a]);
-  for (const plane of sorted) {
-    const points = plane.corners.map((uv) => toScreen(plane.position, uv));
-    if (scene.guides) {
-      ctx.strokeStyle = plane.color;
-      ctx.lineWidth = 1.13;
-      orbitPath(ctx, points, true);
-      ctx.stroke();
+  const sorted = [...scene.planes].sort((p, q) => (p.position - q.position) * near[a])
+    .map((plane) => [plane, plane.corners.map((uv) => toScreen(plane.position, uv))]);
+  const stride = Math.max(1, Math.ceil(sorted.length / 8));
+  const badges = [];
+  for (const [plane, points] of sorted) {
+    if (scene.guides && !scene.occlusion) {
+      drawOrbitFrame(ctx, plane.color, points);
     }
     const [x, y] = toScreen(plane.position, [0, 0]);
     const transform = new DOMMatrix([right[u] * zoom, down[u] * zoom, right[v] * zoom, down[v] * zoom, x, y]);
+    if (plane.silhouette) {
+      const backing = new Path2D();
+      backing.addPath(plane.silhouette, transform);
+      ctx.fillStyle = scene.occlusionFill;
+      ctx.fill(backing, "evenodd");
+    }
     for (const region of plane.regions) {
       const shape = new Path2D();
-      if (region.closed) shape.addPath(region.closed, transform);
       if (region.closed) {
-        ctx.fillStyle = region.active ? scene.colors[region.label] : scene.dark ? "#8a9ca0" : "#a1adb0";
-        ctx.globalAlpha = region.active ? (scene.modelColors && plane.edges ? .44 : .74) : .3 * Math.sqrt(scene.opacity);
+        shape.addPath(region.closed, transform);
+        ctx.fillStyle = region.active ? scene.colors[region.label]
+          : scene.occlusion && !scene.overview ? (scene.dark ? "#9babad" : "#849398")
+          : scene.dark ? "#8a9ca0" : "#a1adb0";
+        if (scene.occlusion) ctx.globalAlpha = region.active ? 1 : scene.opacity;
+        else ctx.globalAlpha = region.active ? (scene.modelColors && plane.edges ? .44 : .74) : .3 * Math.sqrt(scene.opacity);
         ctx.fill(shape, "evenodd");
       }
       if (plane.edges) {
         if (region.open) shape.addPath(region.open, transform);
         ctx.strokeStyle = region.active ? scene.colors[region.label] : scene.dark ? "#c1cdd0" : "#53686e";
         ctx.lineWidth = region.active ? 1.45 : 1.05;
-        ctx.globalAlpha = region.active ? .99 : .43 + .41 * Math.sqrt(scene.opacity);
+        if (scene.occlusion) ctx.globalAlpha = region.active ? 1 : scene.opacity;
+        else ctx.globalAlpha = region.active ? .99 : .43 + .41 * Math.sqrt(scene.opacity);
         ctx.stroke(shape);
       }
     }
     ctx.globalAlpha = 1;
-    if (scene.guides || plane.named) {
-      const [left, top] = points.reduce((highest, point) => point[1] < highest[1] ? point : highest);
-      ctx.fillStyle = plane.color;
-      ctx.fillRect(left - 1, top - 20, 25, 15);
-      ctx.fillStyle = "#fff";
-      ctx.fillText(String(plane.index + 1).padStart(2, "0"), left + 11.5, top - 9);
+    const item = scene.planes.length === 1 ? 0 : plane.index;
+    if (plane.named || scene.guides && (item % stride === 0 || item === sorted.length - 1)) {
+      badges.push([plane, points.reduce((highest, point) => point[1] < highest[1] ? point : highest)]);
     }
+  }
+  if (scene.guides && scene.occlusion) {
+    for (const [plane, points] of sorted) drawOrbitFrame(ctx, plane.color, points);
+  }
+  for (const [plane, [left, top]] of badges) {
+    ctx.fillStyle = plane.color;
+    ctx.fillRect(left - 1, top - 20, 25, 15);
+    ctx.fillStyle = "#fff";
+    ctx.fillText(String(plane.index + 1).padStart(2, "0"), left + 11.5, top - 9);
   }
   for (const [plane, [x, y]] of originals) {
     ctx.fillStyle = scene.theme.pane;
@@ -234,6 +256,7 @@ class LiveOrbit {
       ...scene, id, materials: orbitMaterials(scene),
       planes: scene.planes.map((plane) => ({
         ...plane,
+        silhouette: plane.silhouette ? new Path2D(plane.silhouette) : null,
         regions: plane.regions.map(([label, closed, open, active]) => ({
           label, closed: closed ? new Path2D(closed) : null, open: open ? new Path2D(open) : null, active,
         })),

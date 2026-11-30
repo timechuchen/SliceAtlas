@@ -14,7 +14,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 import numpy as np
 
-from mesh import AXES
+from mesh import AXES, MAX_SLICES
 from surface import camera_basis
 
 
@@ -35,8 +35,8 @@ THEMES = {
     "ink": dict(bg="#172827", text="#edf9f2", muted="#aecbc0", line="#577570", pane="#213d37", dot="#47615b"),
     "transparent": dict(bg="none", text="#203b37", muted="#496862", line="#a6b9b0", pane="#edf5f1", dot="#b5c9bc"),
 }
+OCCLUSION_FILL_DEFAULTS = {theme: "#435354" if theme == "ink" else "#dfe4e3" for theme in THEMES}
 HEX_COLOR = re.compile(r"#[0-9a-fA-F]{6}\Z")
-MAX_SLICES = 24
 MAX_SLICE_ALIAS = 32
 
 
@@ -100,6 +100,8 @@ class Options:
     outline: bool
     locator: int | Literal["all"] | None
     xray: bool
+    occlusion: bool
+    occlusion_fill: str
     guides: bool
     legend: bool
     distance: str
@@ -156,6 +158,11 @@ class Options:
         distance = raw.get("distance", "absolute")
         if mode not in ("model", "stack", "grid", "overlay") or theme not in THEMES or distance not in ("absolute", "relative"):
             raise ValueError("图形设置无效。")
+        occlusion_fill = raw.get("occlusion_fill")
+        if occlusion_fill is None:
+            occlusion_fill = OCCLUSION_FILL_DEFAULTS[theme]
+        if not isinstance(occlusion_fill, str) or not HEX_COLOR.fullmatch(occlusion_fill):
+            raise ValueError("空白填充色需要六位十六进制色值。")
         locator = raw.get("locator", 0)
         if locator != "all" and locator is not None and (type(locator) is not int or not 0 <= locator < len(positions)):
             raise ValueError("定位切面已经移除，请重新选择。")
@@ -168,6 +175,7 @@ class Options:
             angle=number(raw.get("angle", 72), -180, 180, "水平视角"),
             elevation=number(raw.get("elevation", 11), -75, 75, "俯仰角"),
             outline=raw.get("outline", True) is True, locator=locator, xray=raw.get("xray", True) is True,
+            occlusion=raw.get("occlusion", False) is True, occlusion_fill=occlusion_fill,
             guides=raw.get("guides", True) is True, legend=raw.get("legend", False) is True,
             distance=distance, title=str(raw.get("title", "")).strip()[:100],
             high_res=raw.get("high_res", False) is True,
@@ -192,7 +200,7 @@ def section_shapes(contours, project, options, style, precision=2):
         yield index, closed, opened
 
 
-def tissue(contours, project, options, style, thin=False, overlay_opacity=1):
+def tissue(contours, project, options, style, thin=False, overlay_opacity=1, opaque_cuts=False):
     result = []
     edges = thin or style.edges
     neutral = "#9babad" if options.theme == "ink" else "#849398"
@@ -204,7 +212,8 @@ def tissue(contours, project, options, style, thin=False, overlay_opacity=1):
             fill = "none" if thin else color
             stroke_width = 1.15 if thin else 0.76
             edge = f' stroke="{color}" stroke-width="{stroke_width}" stroke-opacity="{opacity:.3f}"' if edges else ""
-            result.append(f'<path d="{closed}" fill="{fill}" fill-rule="evenodd" fill-opacity="{0.86 * opacity:.3f}"'
+            fill_opacity = opacity if opaque_cuts else .86 * opacity
+            result.append(f'<path d="{closed}" fill="{fill}" fill-rule="evenodd" fill-opacity="{fill_opacity:.3f}"'
                           f'{edge}/>')
         if opened and edges:
             result.append(f'<path d="{opened}" fill="none" stroke="{color}" stroke-width="1.15" '
@@ -223,9 +232,13 @@ def registered_section(contours, project, options, style, theme, meshes):
         active = index in style.active
         color = options.colors[index] if active else neutral_fill
         stroke = color if active else neutral_edge
-        highlight_fill = .44 if options.model_colors and style.edges else .74
-        fill_opacity = highlight_fill if active else .30 * context
-        stroke_opacity = .99 if active else .43 + .41 * context
+        if options.occlusion:
+            fill_opacity = 1 if active else options.opacity
+            stroke_opacity = fill_opacity
+        else:
+            highlight_fill = .44 if options.model_colors and style.edges else .74
+            fill_opacity = highlight_fill if active else .30 * context
+            stroke_opacity = .99 if active else .43 + .41 * context
         width = 1.45 if active else 1.05
         label = f'<g data-region-index="{index}"><title>{escape(meshes[index].name)}</title>'
         if closed:
@@ -234,7 +247,7 @@ def registered_section(contours, project, options, style, theme, meshes):
         if style.edges and (closed or opened):
             outline = closed + opened
             edges.append(label)
-            if active and options.xray:
+            if active and options.xray and not options.occlusion:
                 edges.append(f'<path d="{outline}" fill="none" stroke="{theme["pane"]}" '
                              f'stroke-opacity=".84" stroke-width="{width + 1.45:.2f}" pointer-events="none"/>')
             edges.append(f'<path d="{outline}" fill="none" stroke="{stroke}" stroke-width="{width:.2f}" '
@@ -252,10 +265,10 @@ def text(x, y, value, fill, size=12, extra=""):
 
 def frame(corners, color, theme, alpha):
     points = point_list(corners)
-    return (f'<polygon points="{points}" fill="{theme["pane"]}" fill-opacity="{alpha}" '
+    return (f'<g pointer-events="none"><polygon points="{points}" fill="{theme["pane"]}" fill-opacity="{alpha}" '
             f'stroke="{color}" stroke-width="1.13"/>'
             f'<polyline points="{point_list(corners[:2])}" fill="none" stroke="{color}" stroke-width="2" '
-            f'stroke-opacity=".8"/>')
+            f'stroke-opacity=".8"/></g>')
 
 
 def axis_badge(x, y, basis, theme):
@@ -364,13 +377,18 @@ def browser_scene(model, options, sections):
             "corners": [normalize(x, y) for x, y in ((right, top), (left, top), (left, bottom), (right, bottom))],
             "color": FRAME_COLORS[index % len(FRAME_COLORS)], "edges": style.edges, "regions": regions,
             "named": bool(style.alias),
+            "silhouette": ("".join(path(ring, normalize, True, 6)
+                                   for ring in model.cut_outline(options.axis, options.positions[index]))
+                           if options.occlusion else ""),
         })
     return {
         "orientation": spatial_orientation(model, options), "axis": (a, u, v),
         "width": 1040, "height": 554 if overview else 522, "overview": overview,
-        "model": overview or options.outline, "modelColors": overview and options.model_colors,
+        "model": overview or options.outline,
+        "modelColors": overview and options.model_colors,
         "active": sorted(options.active) if overview and options.model_colors else [], "colors": options.colors,
         "opacity": options.opacity, "theme": THEMES[options.theme], "dark": options.theme == "ink",
+        "occlusion": options.occlusion, "occlusionFill": options.occlusion_fill,
         "guides": options.guides, "origins": spatial_origins(options, fixed),
         "axisGuide": ((0, (model.bounds[0, v] - center[v]) / unit)
                       if overview and options.locator == "all" and options.guides and len(fixed) > 1 else None),
@@ -387,6 +405,7 @@ def draw_spatial(model, options, sections, theme, top):
     basis = camera_basis(orientation, options.angle, options.elevation)
     renderer = model.surface
     center = renderer.center
+    planes = spatial_planes(model, options, sections)
     resolution = 1500 if options.high_res else 360 if options.interactive else 820
     whole = (renderer.view(orientation, options.angle, options.elevation, resolution,
                            interactive=options.interactive and not options.high_res)
@@ -401,7 +420,6 @@ def draw_spatial(model, options, sections, theme, top):
                     base[1] + basis[1, u] * u_offset + basis[1, v] * v_offset)
         return project
 
-    planes = spatial_planes(model, options, sections)
     mark_origins = spatial_origins(options, planes)
     projected_planes = []
     origin_frames = {}
@@ -451,7 +469,7 @@ def draw_spatial(model, options, sections, theme, top):
         scale = zoom / whole.pixels_per_unit
         output.append(f'<image data-layer="model-surface" x="{x:.4f}" y="{y:.4f}" '
                       f'width="{whole.width*scale:.4f}" height="{whole.height*scale:.4f}" href="{image}"/>')
-        if overview and planes:
+        if overview and planes and not options.occlusion:
             occluders = range(len(options.colors)) if options.opacity == 1 else surface_labels
             positions = [(index, position) for index, position, _ in planes]
             for index, origin, (mask_width, mask_height), href in renderer.slice_masks(
@@ -502,6 +520,7 @@ def draw_spatial(model, options, sections, theme, top):
             )
 
     layer = "expanded-slice" if expanded else "slice-locator" if overview else "slice-plane"
+    slice_guides = []
     for index, _, corners, project in sorted(projected_planes, key=lambda plane: plane[1] * basis[2, a]):
         color = FRAME_COLORS[index % len(FRAME_COLORS)]
         screen_corners = [screen(*corner) for corner in corners]
@@ -512,19 +531,33 @@ def draw_spatial(model, options, sections, theme, top):
         label = slice_title(index, model, options)
         output.append(f'<g data-layer="{layer}" data-slice-index="{index}">'
                       f'<title>{escape(label)}</title>')
-        border = frame(screen_corners, color, theme, ".05" if overview else ".18") if options.guides else ""
+        border = ""
+        if options.guides:
+            if options.occlusion:
+                guide = frame(screen_corners, color, theme, "0")
+                slice_guides.append(f'<g data-layer="slice-guide" data-slice-index="{index}">{guide}</g>')
+            else:
+                border = frame(screen_corners, color, theme, ".05" if overview else ".18")
         style = options.slice_styles[index]
+        mask = masks.get(index, "")
+        if options.occlusion:
+            silhouette = "".join(path(ring, project_slice, True)
+                                 for ring in model.cut_outline(options.axis, options.positions[index]))
+            if silhouette:
+                output.append(f'<path data-layer="slice-backing" d="{silhouette}" '
+                              f'fill="{options.occlusion_fill}" fill-rule="evenodd"/>')
         if overview:
             fill, edges = registered_section(sections[index], project_slice, options, style, theme, model.meshes)
-            mask = masks.get(index, "")
             if options.xray and mask:
                 output.append(f'<g{mask}>{border}{fill}</g>{edges}')
             else:
                 output.append(f'<g{mask}>{border}{fill}{edges}</g>')
         else:
-            output.append(border + tissue(sections[index], project_slice, options, style))
+            output.append(border + tissue(sections[index], project_slice, options, style,
+                                          opaque_cuts=options.occlusion))
         output.append("</g>")
 
+    output.extend(slice_guides)
     output.extend(origin_labels)
     if origin_frames:
         output.append(text(width / 2, top + height - 17, "淡色虚线框 · 切片原位", theme["muted"], 11, "text-anchor='middle'"))
@@ -731,13 +764,14 @@ def bundle(model, options):
     writer.writerow(["slice", "axis", "coordinate_model_units", "distance_from_min", "label",
                      "selected", "color", "closed_loops", "open_paths"])
     with ZipFile(out, "w", compression=ZIP_DEFLATED) as archive:
-        combined, _ = draw(model, options)
+        cuts = [model.cut(options.axis, position) for position in options.positions]
+        combined, _ = draw(model, options, cuts)
         archive.writestr("overview.svg", combined)
-        for i, (pos, style) in enumerate(zip(options.positions, options.slice_styles), 1):
-            section = model.cut(options.axis, pos)
+        digits = max(2, len(str(len(cuts))))
+        for i, (pos, style, section) in enumerate(zip(options.positions, options.slice_styles, cuts), 1):
             single = replace(options, mode="grid", positions=(pos,), slice_styles=(style,))
             svg, _ = draw(model, single, [section])
-            archive.writestr(f"slices/{i:02d}_{options.axis}_{coordinate(pos)}.svg", svg)
+            archive.writestr(f"slices/{i:0{digits}d}_{options.axis}_{coordinate(pos)}.svg", svg)
             offset = coordinate(pos - model.bounds[0, AXES[options.axis][0]])
             if not section:
                 writer.writerow([i, options.axis, coordinate(pos), offset, "", "", "", 0, 0])

@@ -157,10 +157,21 @@
                 <p id="spacing-hint" class="hint">展开后，同号虚线框标出切片原位。</p>
               </div>
               <div id="xray-controls">
-                <label class="toggle"><input type="checkbox" id="xray" checked> <span>透视切面轮廓</span></label>
+                <label class="toggle" id="xray-control"><input type="checkbox" id="xray" checked> <span>透视切面轮廓</span></label>
                 <p class="hint">点击切面上的标签，也可同步着色。</p>
               </div>
               <label class="toggle" id="stack-controls" hidden><input type="checkbox" id="outline" checked> <span>显示整体模型</span></label>
+              <div id="occlusion-controls">
+                <label class="toggle"><input type="checkbox" id="occlusion" aria-describedby="occlusion-hint"> <span>真实遮挡</span></label>
+                <p class="hint" id="occlusion-hint">切片内部的空白也会遮住后片，方框标示切面位置。</p>
+                <div class="between occlusion-fill" id="occlusion-fill-controls" hidden>
+                  <label for="occlusion-fill" class="field-label">空白填充色</label>
+                  <div class="quick">
+                    <input type="color" id="occlusion-fill">
+                    <button type="button" id="reset-occlusion-fill" disabled>恢复默认</button>
+                  </div>
+                </div>
+              </div>
               <label for="angle" class="between field-label">水平视角 <output id="angle-value">72°</output></label>
               <input type="range" id="angle" min="-180" max="180" step="1" value="72">
               <label for="elevation" class="between field-label">俯仰角 <output id="elevation-value">11°</output></label>
