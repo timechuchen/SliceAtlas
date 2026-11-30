@@ -1,0 +1,334 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>组织切片工作台</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/orbit.js" defer></script>
+  <script src="/workbench.js" defer></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="shell mast-inner">
+      <div class="brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span><span>Slice Atlas</span></div>
+      <span class="local"><span></span> 本地工作台</span>
+    </div>
+  </header>
+  <main class="shell" id="main">
+    <div class="intro">
+      <div>
+        <div class="file-line" id="file-summary"></div>
+        <h1>组织切片工作台</h1>
+        <p>选择感兴趣的组织区域，按空间距离生成切片。</p>
+      </div>
+      <div class="top-actions">
+        <button id="open-details" class="button secondary" type="button" disabled>模型详情</button>
+        <button id="open-file" class="button secondary" type="button">导入模型</button>
+        <input id="file" type="file" accept=".fbx,.obj" hidden>
+        <button id="open-export" class="button primary" type="button" disabled>导出图形 <span aria-hidden="true">↗</span></button>
+      </div>
+    </div>
+    <p id="notice" class="notice" role="status" hidden></p>
+
+    <div class="workspace">
+      <aside class="panel labels-panel" aria-labelledby="labels-heading">
+        <div class="panel-head">
+          <h2 id="labels-heading">组织标签</h2>
+          <span id="label-count" class="count">0</span>
+        </div>
+        <fieldset id="label-settings" disabled>
+          <div class="label-tools">
+            <input type="search" id="label-search" placeholder="搜索标签名称" aria-label="搜索标签名称">
+            <p class="hint">勾选标签，所有相交切片同步着色。</p>
+            <div class="selection-actions">
+              <span id="selected-count" aria-live="polite">已选 0</span>
+              <button type="button" class="text-button" id="all-labels">全选</button>
+              <button type="button" class="text-button" id="no-labels">清空</button>
+            </div>
+          </div>
+          <div id="label-list" class="label-list" aria-label="组织标签列表"></div>
+          <div class="label-bottom">
+            <label for="opacity" class="between">未选标签不透明度 <output id="opacity-value">22%</output></label>
+            <input type="range" id="opacity" min="0" max="100" value="22">
+            <div class="palette-title between"><label for="palette">颜色方案</label><button type="button" class="text-button" id="open-palette">管理</button></div>
+            <div class="palette-input">
+              <select id="palette">
+                <optgroup label="预设" id="builtin-palettes"></optgroup>
+                <optgroup label="我的方案" id="saved-palettes"></optgroup>
+              </select>
+              <div id="palette-swatches" class="swatches" aria-hidden="true"></div>
+            </div>
+          </div>
+        </fieldset>
+      </aside>
+
+      <section class="panel viewer" id="viewer" aria-labelledby="viewer-heading">
+        <div class="viewer-head">
+          <div class="viewer-title">
+            <h2 id="viewer-heading">模型预览</h2>
+            <span id="view-summary"></span>
+            <span id="slice-match" role="status" hidden></span>
+          </div>
+          <div class="viewer-actions">
+            <div class="segmented modes" role="group" aria-label="图形类型">
+              <button type="button" data-mode="model" aria-pressed="true">整体模型</button>
+              <button type="button" data-mode="stack" aria-pressed="false">空间分层</button>
+              <button type="button" data-mode="grid" aria-pressed="false">平铺</button>
+              <button type="button" data-mode="overlay" aria-pressed="false">轮廓叠加</button>
+            </div>
+            <button class="button secondary fullscreen-button" type="button" id="viewer-fullscreen" aria-controls="viewer" disabled>全屏查看</button>
+          </div>
+        </div>
+        <div class="viewport" id="viewport" aria-live="off">
+          <div class="empty-art"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span><p>正在读取模型…</p></div>
+        </div>
+        <div class="camera-tools between" id="camera-tools" hidden>
+          <span class="hint" id="camera-instructions">左键拖动旋转，右键或 Shift＋拖动平移，滚轮缩放。</span>
+          <div class="quick" role="group" aria-label="预览视角">
+            <button type="button" id="drag-pan" aria-pressed="false" title="启用左键拖动平移">平移</button>
+            <button type="button" id="zoom-out" aria-label="缩小视图">−</button>
+            <output id="zoom-value" aria-label="缩放比例">100%</output>
+            <button type="button" id="zoom-in" aria-label="放大视图">+</button>
+            <button type="button" id="reset-view">重置视角</button>
+          </div>
+        </div>
+        <div class="viewer-foot">
+          <div class="between"><span class="strip-label" id="strip-title">沿轴切片位置</span><span id="axis-range"></span></div>
+          <div class="ruler" id="ruler" aria-hidden="true"></div>
+          <div class="slice-list" id="slice-list" aria-label="已选切片"></div>
+          <button class="text-button" type="button" id="open-slice-styles" disabled>逐片设置</button>
+        </div>
+      </section>
+
+      <aside class="panel controls" aria-labelledby="settings-heading">
+        <div class="panel-head"><h2 id="settings-heading">切片设置</h2></div>
+        <fieldset id="slice-settings" disabled>
+          <div class="control-body">
+            <label class="field-label" id="axis-label">切面法线</label>
+            <div class="segmented axes" role="group" aria-labelledby="axis-label">
+              <button type="button" data-axis="X" aria-pressed="false">X</button>
+              <button type="button" data-axis="Y" aria-pressed="false">Y</button>
+              <button type="button" data-axis="Z" aria-pressed="true">Z</button>
+            </div>
+            <label for="distance" class="field-label">距离基准</label>
+            <select id="distance">
+              <option value="absolute">模型坐标</option>
+              <option value="relative">距模型轴下界</option>
+            </select>
+            <form id="position-form">
+              <label for="position" class="field-label">设定切片位置</label>
+              <div class="position-input">
+                <input id="position" type="text" inputmode="decimal" placeholder="如 0, 25, 75" aria-describedby="position-hint position-error">
+                <button class="button secondary" type="submit" value="add">添加</button>
+              </div>
+              <div class="between position-help"><p id="position-hint" class="hint">可用空格或逗号输入多个位置</p><button class="text-button" type="submit" value="replace">替换当前</button></div>
+              <p id="position-error" class="field-error" role="alert" hidden></p>
+            </form>
+            <div class="presets">
+              <span>均匀取样</span>
+              <div class="quick" role="group" aria-label="均匀取样片数">
+                <button type="button" data-samples="3">3 片</button>
+                <button type="button" data-samples="5">5 片</button>
+                <button type="button" data-samples="9">9 片</button>
+              </div>
+            </div>
+            <div class="between sample-action">
+              <span class="hint" id="axis-sampling-summary">模型全轴</span>
+              <button class="text-button" type="button" id="open-sampling">范围与片数</button>
+            </div>
+          </div>
+          <div class="control-body appearance">
+            <h3>图形外观</h3>
+            <div id="space-controls">
+              <div id="model-controls">
+                <label for="locator" class="field-label">切片显示</label>
+                <select id="locator"></select>
+                <label for="model-color-scope" class="field-label">颜色显示范围</label>
+                <select id="model-color-scope">
+                  <option value="both">整脑与切片</option>
+                  <option value="cuts" selected>仅切片着色</option>
+                </select>
+              </div>
+              <div id="spacing-controls">
+                <label for="spacing" class="between field-label">展开间距 <output id="spacing-value">1×</output></label>
+                <input type="range" id="spacing" min="1" max="4.5" step="0.05" value="1" aria-describedby="spacing-hint">
+                <p id="spacing-hint" class="hint">展开后，同号虚线框标出切片原位。</p>
+              </div>
+              <div id="xray-controls">
+                <label class="toggle"><input type="checkbox" id="xray" checked> <span>透视切面轮廓</span></label>
+                <p class="hint">点击切面上的标签，也可同步着色。</p>
+              </div>
+              <label class="toggle" id="stack-controls" hidden><input type="checkbox" id="outline" checked> <span>显示整体模型</span></label>
+              <label for="angle" class="between field-label">水平视角 <output id="angle-value">72°</output></label>
+              <input type="range" id="angle" min="-180" max="180" step="1" value="72">
+              <label for="elevation" class="between field-label">俯仰角 <output id="elevation-value">11°</output></label>
+              <input type="range" id="elevation" min="-75" max="75" step="1" value="11">
+            </div>
+            <label for="theme" class="field-label">画布背景</label>
+            <select id="theme">
+              <option value="paper">浅绿</option>
+              <option value="white">纯白</option>
+              <option value="ink">深墨</option>
+              <option value="transparent">透明</option>
+            </select>
+            <label class="toggle" id="slice-edges-control"><input type="checkbox" id="slice-edges"> <span>显示切片标签边框</span></label>
+            <label class="toggle"><input type="checkbox" id="guides" checked> <span>切面边框与坐标</span></label>
+            <label class="toggle"><input type="checkbox" id="legend"> <span>组织标签图例</span></label>
+          </div>
+        </fieldset>
+      </aside>
+    </div>
+  </main>
+
+  <dialog id="viewer-fullscreen-dialog" class="fullscreen-dialog" aria-labelledby="viewer-heading"></dialog>
+
+  <dialog id="sampling-dialog" class="sampling-dialog" aria-labelledby="sampling-title">
+    <div class="dialog-head">
+      <h2 id="sampling-title">范围与片数</h2>
+      <button class="text-button" type="button" data-close="sampling-dialog">取消</button>
+    </div>
+    <p id="sampling-model-range" class="hint"></p>
+    <div class="sampling-fields">
+      <div><label class="field-label" for="sampling-start">起点 (u)</label><input id="sampling-start" type="text" inputmode="decimal" aria-describedby="sampling-model-range"></div>
+      <div><label class="field-label" for="sampling-end">终点 (u)</label><input id="sampling-end" type="text" inputmode="decimal" aria-describedby="sampling-model-range"></div>
+      <div><label class="field-label" for="sampling-count">可选位置数</label><input id="sampling-count" type="number" inputmode="numeric" min="1" step="1" aria-describedby="sampling-step"></div>
+    </div>
+    <div class="between sampling-summary">
+      <span class="hint" id="sampling-step" role="status"></span>
+      <button class="text-button" type="button" id="sampling-reset">使用模型全轴</button>
+    </div>
+    <p id="sampling-error" class="field-error" role="alert" hidden></p>
+    <section id="sampling-picker" aria-label="可选切片位置">
+      <div class="between sampling-summary">
+        <span class="hint" id="sampling-selected" role="status"></span>
+        <div class="quick">
+          <button type="button" id="sampling-select-group">选中本组</button>
+          <button type="button" id="sampling-clear">清空选择</button>
+        </div>
+      </div>
+      <div class="sampling-grid" id="sampling-positions" aria-label="本组切片位置"></div>
+      <div id="sampling-pages" class="sampling-pages">
+        <div class="quick">
+          <button type="button" id="sampling-prev">上一组</button>
+          <button type="button" id="sampling-next">下一组</button>
+        </div>
+        <label class="sampling-jump">跳到编号 <input type="number" inputmode="numeric" id="sampling-jump" min="1" step="1" required aria-describedby="sampling-page-info"></label>
+        <span class="hint" id="sampling-page-info"></span>
+      </div>
+    </section>
+    <div class="between sampling-footer">
+      <span class="hint" id="sampling-limit"></span>
+      <button class="button primary" type="button" id="sampling-apply" disabled>应用切片</button>
+    </div>
+  </dialog>
+
+  <dialog id="slice-styles-dialog" aria-labelledby="slice-styles-title">
+    <div class="dialog-head">
+      <h2 id="slice-styles-title">逐片设置</h2>
+      <button class="text-button" type="button" id="finish-slice-styles" data-close="slice-styles-dialog">完成</button>
+    </div>
+    <div class="slice-style-fields">
+      <div><label for="slice-style-target" class="field-label">切片</label><select id="slice-style-target"></select></div>
+      <div>
+        <label for="slice-style-edges" class="field-label">本片标签边框</label>
+        <select id="slice-style-edges">
+          <option value="">使用全局设置</option><option value="on">显示</option><option value="off">隐藏</option>
+        </select>
+      </div>
+    </div>
+    <label for="slice-style-alias" class="field-label">切片别名</label>
+    <input id="slice-style-alias" type="text" maxlength="32" autocomplete="off" placeholder="留空显示坐标">
+    <label class="toggle"><input type="checkbox" id="slice-custom-labels"> <span>为本片单独选择着色标签</span></label>
+    <div class="between slice-style-summary">
+      <span class="hint" id="slice-style-count" role="status"></span>
+      <div class="quick"><button type="button" id="slice-style-all">本片全选</button><button type="button" id="slice-style-none">清空本片</button></div>
+    </div>
+    <div class="label-list slice-style-list" id="slice-style-labels" aria-label="本片相交标签"></div>
+  </dialog>
+
+  <dialog id="details-dialog" class="details-dialog" aria-labelledby="details-heading">
+    <div class="dialog-head">
+      <div><h2 id="details-heading">模型详情</h2><p class="details-source" id="details-source"></p></div>
+      <button class="text-button close-dialog" type="button" data-close="details-dialog">关闭</button>
+    </div>
+    <dl id="model-bounds" class="model-bounds" aria-label="模型坐标范围"></dl>
+    <div class="segmented detail-tabs" role="group" aria-label="详情类型">
+      <button type="button" data-inspector="labels" aria-pressed="true">标签坐标</button>
+      <button type="button" data-inspector="sections" aria-pressed="false">切面详情</button>
+    </div>
+    <section id="inspect-labels" aria-label="标签坐标">
+      <div class="detail-tools">
+        <input type="search" id="detail-search" placeholder="搜索标签，例如 V1" aria-label="搜索坐标表里的标签">
+        <label class="toggle"><input type="checkbox" id="detail-active"> <span>仅已选</span></label>
+        <span id="detail-count" class="hint" role="status"></span>
+        <button class="button secondary" type="button" id="download-labels">导出标签 CSV</button>
+      </div>
+      <div class="table-scroll" role="region" tabindex="0" aria-label="各标签的场景坐标">
+        <table class="detail-table label-table">
+          <thead><tr><th scope="col">标签</th><th scope="col">表面中心 (X, Y, Z)</th>
+            <th scope="col">X 范围</th><th scope="col">Y 范围</th><th scope="col">Z 范围</th>
+            <th scope="col">尺寸 (X, Y, Z)</th><th scope="col">表面积 (u²)</th><th scope="col">三角面</th></tr></thead>
+          <tbody id="detail-label-rows"></tbody>
+        </table>
+      </div>
+      <p class="hint">表面中心按三角面面积加权。坐标和尺寸以模型单位 u 表示，CSV 保留更多有效位数。</p>
+      <p class="hint" id="labels-export-status" role="status" hidden></p>
+    </section>
+    <section id="inspect-sections" aria-label="切面详情" hidden>
+      <div class="table-scroll" role="region" tabindex="0" aria-label="切片位置与相交标签">
+        <table class="detail-table section-table">
+          <thead><tr><th scope="col">切片</th><th scope="col">模型坐标 (u)</th><th scope="col">距轴下界 (u)</th>
+            <th scope="col">相交标签</th><th scope="col">相交且已选</th><th scope="col">开放轮廓</th></tr></thead>
+          <tbody id="detail-section-rows"></tbody>
+        </table>
+      </div>
+      <p class="hint" id="section-detail-heading"></p>
+      <div class="section-labels" id="detail-section-labels"></div>
+    </section>
+  </dialog>
+
+  <dialog id="palette-dialog" aria-labelledby="palette-heading">
+    <div class="dialog-head"><h2 id="palette-heading">管理颜色方案</h2><button class="text-button close-dialog" type="button" data-close="palette-dialog">关闭</button></div>
+    <p>保存当前标签颜色，或给一组标签应用同一个颜色。</p>
+    <form id="save-palette" class="dialog-block">
+      <label for="palette-name">方案名称</label>
+      <div class="dialog-row"><input type="text" id="palette-name" maxlength="36" required placeholder="输入方案名"><button class="button primary" type="submit">保存方案</button></div>
+    </form>
+    <div class="dialog-block">
+      <label for="batch-color">批量上色</label>
+      <div class="dialog-row">
+        <input type="color" id="batch-color" value="#43a891">
+        <select id="color-scope" aria-label="批量上色范围"><option value="active">已选标签</option><option value="search">搜索结果</option><option value="all">全部标签</option></select>
+        <button class="button secondary" type="button" id="apply-color">应用</button>
+      </div>
+    </div>
+    <button class="text-button danger" id="delete-palette" type="button" hidden>删除当前自定义方案</button>
+    <p id="palette-status" class="hint" role="status"></p>
+  </dialog>
+
+  <dialog id="export-dialog" aria-labelledby="export-heading">
+    <div class="dialog-head"><h2 id="export-heading">导出图形</h2><button class="text-button close-dialog" type="button" data-close="export-dialog">关闭</button></div>
+    <div class="dialog-block">
+      <label for="export-title">图形标题 <span>可选</span></label>
+      <input type="text" id="export-title" maxlength="70" placeholder="留空则省略标题">
+    </div>
+    <div class="dialog-block">
+      <label for="png-scale">PNG 分辨率</label>
+      <select id="png-scale">
+        <option value="1">1× · 1040 px 宽</option>
+        <option value="2">2× · 2080 px 宽</option>
+        <option value="3" selected>3× · 3120 px 宽</option>
+        <option value="4">4× · 4160 px 宽</option>
+      </select>
+    </div>
+    <div class="export-options">
+      <button type="button" class="button secondary" data-export="svg"><strong>SVG</strong><small>矢量切面与标注</small></button>
+      <button type="button" class="button primary" data-export="png"><strong>PNG</strong><small>高清位图</small></button>
+      <button type="button" class="button secondary" data-export="zip"><strong>ZIP</strong><small>总图、单片 SVG、CSV</small></button>
+    </div>
+    <p id="export-status" class="hint" role="status"></p>
+  </dialog>
+</body>
+</html>

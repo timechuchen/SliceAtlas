@@ -1,0 +1,8 @@
+Slice Atlas · 组织切片工作台
+
+解压后双击 Slice Atlas.app。程序会自动打开 A1.fbx，也可以通过「导入模型」打开其他 FBX 或 OBJ 文件。
+
+适用于 macOS 13 或更新版本，内含 Apple 芯片和 Intel 两套运行时。模型和图形均在本机处理，无需另装 Python、NumPy 或联网运行。
+
+此版本尚未经过 Apple 公证。通过网络收取时，如果 macOS 提示无法验证开发者，请在确认文件来自可信发送者后，前往「系统设置 → 隐私与安全 → 仍要打开」。
+Apple 说明 https://support.apple.com/zh-cn/102445
