@@ -84,6 +84,56 @@ class SliceStyle:
 
 
 @dataclass(frozen=True)
+class Texture:
+    href: str
+    u: float
+    v: float
+    width: float
+    height: float
+    rotation: float
+    opacity: float
+
+    def matrix(self, project):
+        angle = math.radians(self.rotation)
+        c, s = math.cos(angle), math.sin(angle)
+        x, y = project(self.u, self.v)
+        x_right, y_right = project(self.u + c * self.width, self.v - s * self.width)
+        x_down, y_down = project(self.u - s * self.height, self.v - c * self.height)
+        return x_right - x, y_right - y, x_down - x, y_down - y, x, y
+
+
+def parse_textures(raw, model, axis, positions, href):
+    if not isinstance(raw, list) or len(raw) > len(positions) or (raw and href is None):
+        raise ValueError("切片贴图设置无效。")
+    if not raw:
+        return ()
+    left, right, bottom, top = plane_extents(model, axis)
+    span = max(right - left, top - bottom)
+    images = {}
+    for entry in raw:
+        position = number(entry.get("position"), positions[0], positions[-1], "贴图切片坐标")
+        items = entry.get("items")
+        if position not in positions or position in images or not isinstance(items, list) or len(items) > 16:
+            raise ValueError("切片贴图设置无效。")
+        placements = []
+        for item in items:
+            asset = item.get("asset")
+            if not isinstance(asset, str) or not re.fullmatch(r"[0-9a-f]{32}", asset):
+                raise ValueError("贴图文件无效。")
+            placements.append(Texture(
+                href(asset),
+                number(item.get("u"), left, right, "贴图横向位置"),
+                number(item.get("v"), bottom, top, "贴图纵向位置"),
+                number(item.get("width"), 0, span, "贴图宽度"),
+                number(item.get("height"), 0, span, "贴图高度"),
+                number(item.get("rotation"), -180, 180, "贴图旋转角度"),
+                number(item.get("opacity"), 0, 1, "贴图不透明度"),
+            ))
+        images[position] = tuple(placements)
+    return tuple(images.get(position, ()) for position in positions)
+
+
+@dataclass(frozen=True)
 class Options:
     axis: str
     positions: tuple
@@ -108,9 +158,10 @@ class Options:
     title: str
     high_res: bool
     interactive: bool
+    textures: tuple[tuple[Texture, ...], ...] = ()
 
     @classmethod
-    def parse(cls, raw, model):
+    def parse(cls, raw, model, texture_href=None):
         axis = raw.get("axis", "Z")
         if axis not in AXES:
             raise ValueError("请选择 X、Y 或 Z 方向。")
@@ -180,7 +231,28 @@ class Options:
             distance=distance, title=str(raw.get("title", "")).strip()[:100],
             high_res=raw.get("high_res", False) is True,
             interactive=raw.get("interactive", False) is True,
+            textures=parse_textures(raw.get("textures", []), model, axis, positions, texture_href),
         )
+
+    def textures_at(self, index):
+        return self.textures[index] if self.textures else ()
+
+
+def texture_art(textures, project):
+    output = []
+    for texture in textures:
+        matrix = " ".join(format(value, ".12g") for value in texture.matrix(project))
+        output.append(
+            f'<image data-layer="slice-texture" href="{escape(texture.href, quote=True)}" '
+            f'x="-.5" y="-.5" width="1" height="1" opacity="{texture.opacity:g}" '
+            f'preserveAspectRatio="none" transform="matrix({matrix})" pointer-events="none"/>'
+        )
+    return "".join(output)
+
+
+def texture_corners(matrix):
+    a, b, c, d, x, y = matrix
+    return [(x + i * a + j * c, y + i * b + j * d) for i in (-.5, .5) for j in (-.5, .5)]
 
 
 def path(points, project, closed=False, precision=2):
@@ -339,6 +411,8 @@ def spatial_planes(model, options, sections):
     if options.mode == "model" and options.locator != "all":
         index = options.locator
         limits = section_limits(sections[index]) if index is not None else None
+        if limits is None and index is not None and options.textures_at(index):
+            limits = plane_extents(model, options.axis)
         return [(index, options.positions[index], limits)] if limits is not None else []
     middle = options.positions[0] + (options.positions[-1] - options.positions[0]) / 2
     limits = plane_extents(model, options.axis)
@@ -377,6 +451,8 @@ def browser_scene(model, options, sections):
             "corners": [normalize(x, y) for x, y in ((right, top), (left, top), (left, bottom), (right, bottom))],
             "color": FRAME_COLORS[index % len(FRAME_COLORS)], "edges": style.edges, "regions": regions,
             "named": bool(style.alias),
+            "textures": [(texture.href, texture.matrix(normalize), texture.opacity)
+                         for texture in options.textures_at(index)],
             "silhouette": ("".join(path(ring, normalize, True, 6)
                                    for ring in model.cut_outline(options.axis, options.positions[index]))
                            if options.occlusion else ""),
@@ -430,6 +506,8 @@ def draw_spatial(model, options, sections, theme, top):
         corners = [project(x, y) for x, y in corners_uv]
         projected_planes.append((index, position, corners, project))
         extent.extend(corners)
+        for texture in options.textures_at(index):
+            extent.extend(texture_corners(texture.matrix(project)))
         if mark_origins:
             origin_project = plane_projection(options.positions[index])
             origin = [origin_project(x, y) for x, y in corners_uv]
@@ -540,6 +618,7 @@ def draw_spatial(model, options, sections, theme, top):
                 border = frame(screen_corners, color, theme, ".05" if overview else ".18")
         style = options.slice_styles[index]
         mask = masks.get(index, "")
+        images = texture_art(options.textures_at(index), project_slice)
         if options.occlusion:
             silhouette = "".join(path(ring, project_slice, True)
                                  for ring in model.cut_outline(options.axis, options.positions[index]))
@@ -549,12 +628,12 @@ def draw_spatial(model, options, sections, theme, top):
         if overview:
             fill, edges = registered_section(sections[index], project_slice, options, style, theme, model.meshes)
             if options.xray and mask:
-                output.append(f'<g{mask}>{border}{fill}</g>{edges}')
+                output.append(f'<g{mask}>{border}{fill}</g>{edges}{images}')
             else:
-                output.append(f'<g{mask}>{border}{fill}{edges}</g>')
+                output.append(f'<g{mask}>{border}{fill}{edges}{images}</g>')
         else:
             output.append(border + tissue(sections[index], project_slice, options, style,
-                                          opaque_cuts=options.occlusion))
+                                          opaque_cuts=options.occlusion) + images)
         output.append("</g>")
 
     output.extend(slice_guides)
@@ -608,6 +687,13 @@ def draw_grid(model, options, sections, theme, top):
         left = 35 + (i % columns) * cell_w
         row_top = top + 14 + (i // columns) * cell_h
         cx, cy = left + cell_w / 2, row_top + (cell_h - 24 + extra_header) / 2
+        tx, ty = cx - (x0 + x1) / 2 * zoom, cy + (y0 + y1) / 2 * zoom
+        output.append(
+            f'<g data-grid-slice="{i}" data-grid-button="{left+cell_w-14:.4f} {row_top+cell_h-46:.4f}" '
+            f'data-grid-card="{left+5:.4f} {row_top:.4f} {cell_w-10:.4f} {cell_h-14:.4f}" '
+            f'data-grid-transform="{zoom:.17g} {tx:.17g} {ty:.17g}" '
+            f'data-grid-limits="{x0:.17g} {x1:.17g} {y0:.17g} {y1:.17g}">'
+        )
         edge = FRAME_COLORS[i % len(FRAME_COLORS)]
         if options.guides:
             output.append(f'<rect x="{left+5:.2f}" y="{row_top:.2f}" width="{cell_w-10:.2f}" height="{cell_h-14}" '
@@ -630,9 +716,11 @@ def draw_grid(model, options, sections, theme, top):
         def project(u, v):
             return cx + (u - (x0 + x1) / 2) * zoom, cy - (v - (y0 + y1) / 2) * zoom
 
-        output.append(tissue(section, project, options, options.slice_styles[i]))
+        output.append(f'<g data-grid-art="">{tissue(section, project, options, options.slice_styles[i])}'
+                      f'{texture_art(options.textures_at(i), project)}</g>')
         if options.guides:
             output.append(scale_bar(left + 18, row_top + cell_h - 32, zoom, cell_w - 35, theme))
+        output.append("</g>")
     return 1040, math.ceil(count / columns) * cell_h + 15, "".join(output)
 
 
@@ -769,7 +857,8 @@ def bundle(model, options):
         archive.writestr("overview.svg", combined)
         digits = max(2, len(str(len(cuts))))
         for i, (pos, style, section) in enumerate(zip(options.positions, options.slice_styles, cuts), 1):
-            single = replace(options, mode="grid", positions=(pos,), slice_styles=(style,))
+            single = replace(options, mode="grid", positions=(pos,), slice_styles=(style,),
+                             textures=(options.textures_at(i - 1),))
             svg, _ = draw(model, single, [section])
             archive.writestr(f"slices/{i:0{digits}d}_{options.axis}_{coordinate(pos)}.svg", svg)
             offset = coordinate(pos - model.bounds[0, AXES[options.axis][0]])

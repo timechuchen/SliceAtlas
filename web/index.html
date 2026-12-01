@@ -7,6 +7,7 @@
   <title>组织切片工作台</title>
   <link rel="stylesheet" href="/style.css">
   <script src="/orbit.js" defer></script>
+  <script src="/textures.js" defer></script>
   <script src="/workbench.js" defer></script>
 </head>
 <body>
@@ -92,6 +93,7 @@
             <output id="zoom-value" aria-label="缩放比例">100%</output>
             <button type="button" id="zoom-in" aria-label="放大视图">+</button>
             <button type="button" id="reset-view">重置视角</button>
+            <button type="button" id="texture-view" hidden>贴图视角</button>
           </div>
         </div>
         <div class="viewer-foot">
@@ -100,6 +102,38 @@
           <div class="slice-list" id="slice-list" aria-label="已选切片"></div>
           <button class="text-button" type="button" id="open-slice-styles" disabled>逐片设置</button>
         </div>
+        <dialog id="texture-dialog" class="texture-dialog" aria-labelledby="texture-title">
+          <div class="dialog-head">
+            <div><h2 id="texture-title">切片贴图</h2><p id="texture-slice" class="hint"></p></div>
+            <button class="text-button" type="button" id="cancel-textures" data-close="texture-dialog">取消</button>
+          </div>
+          <div class="texture-workspace">
+            <div>
+              <div id="texture-stage" class="texture-stage"></div>
+              <p id="texture-hint" class="hint">拖动图片调整位置。聚焦画布后，也可用方向键微调。</p>
+            </div>
+            <div class="texture-controls">
+              <button class="button secondary" type="button" id="add-texture">添加图片</button>
+              <input id="texture-file" type="file" accept="image/png,image/jpeg,.png,.jpg,.jpeg" hidden>
+              <p class="hint">PNG 或 JPG，可拖入画布。</p>
+              <fieldset id="texture-adjustments" hidden>
+                <label for="texture-item" class="field-label">当前图片</label>
+                <select id="texture-item"></select>
+                <label for="texture-size" class="field-label between">大小 <output id="texture-size-value"></output></label>
+                <input type="range" id="texture-size" min="1" max="100" step="0.1">
+                <label for="texture-rotation" class="field-label between">旋转 <output id="texture-rotation-value"></output></label>
+                <input type="range" id="texture-rotation" min="-180" max="180" step="1">
+                <label for="texture-opacity" class="field-label between">不透明度 <output id="texture-opacity-value"></output></label>
+                <input type="range" id="texture-opacity" min="0" max="100" step="1">
+                <button class="text-button" type="button" id="remove-texture">移除图片</button>
+              </fieldset>
+            </div>
+          </div>
+          <div class="between texture-footer">
+            <span id="texture-status" class="hint" role="status"></span>
+            <button class="button primary" type="button" id="apply-textures">应用贴图</button>
+          </div>
+        </dialog>
       </section>
 
       <aside class="panel controls" aria-labelledby="settings-heading">

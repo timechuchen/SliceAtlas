@@ -91,7 +91,7 @@ def build(dest, downloads):
         for name in ("app.py", "figures.py", "mesh.py", "surface.py", "A1.fbx"):
             shutil.copy2(PROJECT / name, resources)
         (resources / "web").mkdir()
-        for name in ("index.html", "style.css", "orbit.js", "workbench.js"):
+        for name in ("index.html", "style.css", "orbit.js", "textures.js", "workbench.js"):
             shutil.copy2(PROJECT / "web" / name, resources / "web")
         for arch in ARCHITECTURES:
             print(f"Packing {arch} runtime…", flush=True)

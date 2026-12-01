@@ -8,9 +8,11 @@ const fullscreenDialog = $("viewer-fullscreen-dialog");
 const fullscreenButton = $("viewer-fullscreen");
 const viewport = $("viewport");
 const orbit = new LiveOrbit(viewport);
+const textureEditor = new SliceTextureEditor();
 let fullscreenPending = false;
 const baseViewBoxes = new WeakMap();
 const cameraDefaults = {model: {angle: 72, elevation: 11}, stack: {angle: 54, elevation: 14}};
+const sliceAxes = {X: [0, 2, 1], Y: [1, 0, 2], Z: [2, 0, 1]};
 const minZoom = .5;
 const maxZoom = 6;
 const samplingPageSize = 24;
@@ -28,6 +30,7 @@ const state = {
   model: null, palettes: {}, saved: {}, palette: "atlas", paletteKey: "atlas",
   colors: {}, active: new Set(), axis: "Z", positions: [], sections: [], mode: "model", maxSlices: 128,
   locator: "all", detailSlice: 0, styleSlice: 0, sliceStyles: {X: new Map(), Y: new Map(), Z: new Map()},
+  sliceTextures: {X: new Map(), Y: new Map(), Z: new Map()}, textureCameraViews: new Set(),
   cameras: {model: {...cameraDefaults.model}, stack: {...cameraDefaults.stack}},
   frames: {model: {zoom: 1, panX: 0, panY: 0}, stack: {zoom: 1, panX: 0, panY: 0}},
   drag: null, panTool: false, ignoreViewClick: false,
@@ -224,6 +227,67 @@ function sliceChoiceLabel(index) {
   const order = String(index + 1).padStart(2, "0");
   const alias = sliceStyle(index).alias;
   return `${order} · ${alias ? `${alias} · ` : ""}${axis} ${formatPosition(state.positions[index])} u`;
+}
+
+function sliceTextures(index) {
+  return state.sliceTextures[state.axis].get(state.positions[index]) ?? [];
+}
+
+function hasVisibleTextures() {
+  const positions = state.mode === "model" && state.locator !== "all" ? [state.locator] : state.positions;
+  return positions.some((position) => state.sliceTextures[state.axis].has(position));
+}
+
+function openSliceTextures(index) {
+  if (state.mode !== "grid" || viewport.dataset.mode !== "grid" || viewport.hasAttribute("aria-busy")) return;
+  const panel = viewport.querySelector(`[data-grid-slice="${index}"]`);
+  if (!panel) return;
+  const position = state.positions[index];
+  const textures = state.sliceTextures[state.axis];
+  textureEditor.open({
+    modelId: state.model.id, panel, title: sliceChoiceLabel(index), theme: $("theme").value, items: sliceTextures(index),
+    commit: (items) => {
+      if (items.length) textures.set(position, items);
+      else textures.delete(position);
+      scheduleFigure();
+    },
+    restoreFocus: () => panel.querySelector("[data-edit-textures]")?.focus({preventScroll: true}),
+  });
+}
+
+function focusTextureView(automatic = false) {
+  const camera = state.cameras[state.mode];
+  if (!camera || !hasVisibleTextures()) return;
+  const key = `${state.mode}:${state.axis}`;
+  const defaults = cameraDefaults[state.mode];
+  if (automatic && (state.textureCameraViews.has(key) || camera.angle !== defaults.angle ||
+      camera.elevation !== defaults.elevation)) return;
+
+  const [, u, v] = sliceAxes[state.axis];
+  const cameraAxes = {X: [2, 1, 0], Y: sliceAxes.Z, Z: sliceAxes.Y};
+  const orientation = state.mode === "stack" ? sliceAxes[state.axis] : cameraAxes[state.model.up] ?? sliceAxes.Z;
+  const nearDefault = orbitBasis(orientation, defaults.angle, defaults.elevation)[2];
+  const target = state.mode === "stack" ? .59 : .68;
+  let best = -Infinity;
+  let pose;
+  for (let angle = -180; angle < 180; angle += 5) {
+    for (let elevation = -70; elevation <= 70; elevation += 5) {
+      const [right, down, near] = orbitBasis(orientation, angle, elevation);
+      // Positive projected area keeps the image oriented as in the flat layout.
+      const facing = right[v] * down[u] - right[u] * down[v];
+      if (facing < .47 || down[v] > -.2) continue;
+      const closeness = near.reduce((sum, value, i) => sum + value * nearDefault[i], 0);
+      const score = -.9 * Math.abs(facing - target) + .28 * closeness - .18 * Math.abs(near[v] - .23);
+      if (score > best) {
+        best = score;
+        pose = {angle, elevation};
+      }
+    }
+  }
+  if (!pose) return;
+  state.textureCameraViews.add(key);
+  Object.assign(camera, pose);
+  syncCameraControls();
 }
 
 function saveSliceAlias() {
@@ -624,6 +688,7 @@ function syncCameraControls() {
 }
 
 function loadModel(model) {
+  if (textureEditor.dialog.open) textureEditor.dialog.close();
   state.model = model;
   const focusPreview = model.filename.toLowerCase() === "a1.fbx" && model.triangles === 880852;
   state.active = new Set(model.labels.flatMap((name, index) => !focusPreview || a1Focus.has(name) ? [index] : []));
@@ -634,6 +699,8 @@ function loadModel(model) {
   state.samplingRanges = {};
   state.samplingDraft = null;
   state.sliceStyles = {X: new Map(), Y: new Map(), Z: new Map()};
+  state.sliceTextures = {X: new Map(), Y: new Map(), Z: new Map()};
+  state.textureCameraViews = new Set();
   state.axis = "Z";
   state.locator = "all";
   state.detailSlice = 0;
@@ -695,6 +762,11 @@ function options(title = "") {
     xray: $("xray").checked, occlusion: $("occlusion").checked, occlusion_fill: state.occlusionFill,
     model_colors: $("model-color-scope").value === "both",
     slice_edges: $("slice-edges").checked,
+    textures: state.positions.flatMap((position, index) => {
+      const items = sliceTextures(index).map(({asset, u, v, width, height, rotation, opacity}) =>
+        ({asset, u, v, width, height, rotation, opacity}));
+      return items.length ? [{position, items}] : [];
+    }),
     slice_styles: state.positions.flatMap((position, index) => {
       const style = sliceStyle(index);
       if (style.labels === null && style.edges === null && !style.alias) return [];
@@ -763,7 +835,15 @@ async function renderPendingFigure() {
     viewport.dataset.mode = payload.mode;
     viewport.dataset.theme = payload.theme;
     // The local renderer escapes all model names/titles and validates color syntax.
+    const focusedTexture = document.activeElement?.dataset.editTextures;
     viewport.innerHTML = svg;
+    if (payload.mode === "grid") {
+      addTextureButtons(viewport.firstElementChild, state.positions.map((_, index) => sliceTextures(index).length),
+        sliceChoiceLabel);
+      if (focusedTexture !== undefined) {
+        viewport.querySelector(`[data-edit-textures="${focusedTexture}"]`)?.focus({preventScroll: true});
+      }
+    }
     const {width, height} = viewport.firstElementChild.viewBox.baseVal;
     viewport.style.setProperty("--figure-ratio", width / height);
     if (scene) {
@@ -807,6 +887,8 @@ function syncCameraTools() {
   const ready = Boolean(currentViewport());
   $("drag-pan").disabled = !ready;
   $("reset-view").disabled = !ready;
+  $("texture-view").hidden = !hasVisibleTextures();
+  $("texture-view").disabled = !ready;
   $("zoom-in").disabled = !ready || frame.zoom >= maxZoom;
   $("zoom-out").disabled = !ready || frame.zoom <= minZoom;
   $("zoom-value").textContent = `${Math.round(frame.zoom * 100)}%`;
@@ -1354,10 +1436,13 @@ $("locator").addEventListener("change", () => {
   state.locator = value === "all" ? "all" : value === "" ? null : state.positions[Number(value)];
   $("slice-match").hidden = true;
   syncSpacingControl();
+  focusTextureView(true);
+  syncCameraTools();
   scheduleFigure();
 });
 for (const button of modes) button.addEventListener("click", () => {
   state.mode = button.dataset.mode;
+  focusTextureView(true);
   syncMode();
   scheduleFigure();
 });
@@ -1367,6 +1452,7 @@ for (const button of axes) button.addEventListener("click", () => {
   for (const axisButton of axes) axisButton.setAttribute("aria-pressed", String(axisButton === button));
   positionError("");
   setPositions(state.axisPositions[state.axis] || makeSamples(5));
+  focusTextureView(true);
 });
 $("distance").addEventListener("change", () => {
   positionError("");
@@ -1495,6 +1581,12 @@ viewport.addEventListener("contextmenu", (event) => {
 });
 viewport.addEventListener("wheel", wheelViewport, {passive: false});
 viewport.addEventListener("keydown", keyboardViewport);
+viewport.addEventListener("keydown", (event) => {
+  const index = event.target.dataset.editTextures;
+  if (index === undefined || (event.key !== "Enter" && event.key !== " ")) return;
+  event.preventDefault();
+  openSliceTextures(Number(index));
+});
 fullscreenButton.addEventListener("click", toggleViewerFullscreen);
 document.addEventListener("fullscreenchange", () => {
   if (viewer.hasAttribute("data-fullscreen") || document.fullscreenElement === viewer) syncViewerFullscreen();
@@ -1510,7 +1602,18 @@ $("drag-pan").addEventListener("click", () => {
   syncCameraTools();
 });
 $("reset-view").addEventListener("click", resetViewport);
+$("texture-view").addEventListener("click", () => {
+  focusTextureView();
+  Object.assign(state.frames[state.mode], {zoom: 1, panX: 0, panY: 0});
+  applyViewportFrame();
+  scheduleFigure();
+});
 viewport.addEventListener("click", (event) => {
+  const texturePanel = event.target.closest("[data-grid-slice]");
+  if (texturePanel) {
+    openSliceTextures(Number(texturePanel.dataset.gridSlice));
+    return;
+  }
   if (state.ignoreViewClick) {
     state.ignoreViewClick = false;
     return;

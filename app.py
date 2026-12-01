@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from base64 import b64encode
 from collections import OrderedDict
 from errno import EADDRINUSE
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -27,14 +28,18 @@ ASSETS = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
     "/orbit.js": ("orbit.js", "text/javascript; charset=utf-8"),
+    "/textures.js": ("textures.js", "text/javascript; charset=utf-8"),
     "/workbench.js": ("workbench.js", "text/javascript; charset=utf-8"),
 }
+MAX_TEXTURE_UPLOAD = 16 * 1024 * 1024
+MAX_MODEL_TEXTURE_BYTES = 128 * 1024 * 1024
 
 
 class Workbench(ThreadingHTTPServer):
     def __init__(self, address, default):
         super().__init__(address, Handler)
         self.models = OrderedDict()
+        self.textures = {}
         self.lock = Lock()
         self.default = self.add_model(default) if default else None
 
@@ -42,9 +47,11 @@ class Workbench(ThreadingHTTPServer):
         key = uuid4().hex
         with self.lock:
             self.models[key] = model
+            self.textures[key] = {}
             if len(self.models) > 4:
                 discard = next(k for k in self.models if k != self.default)
                 self.models.pop(discard)
+                self.textures.pop(discard)
         return key
 
     def get_model(self, key):
@@ -53,6 +60,17 @@ class Workbench(ThreadingHTTPServer):
             if model:
                 self.models.move_to_end(key)
             return model
+
+    def add_texture(self, key, media_type, data):
+        with self.lock:
+            textures = self.textures.get(key)
+            if textures is None:
+                raise ValueError("模型已离开当前会话，请重新导入。")
+            if sum(len(body) for _, body in textures.values()) + len(data) > MAX_MODEL_TEXTURE_BYTES:
+                raise ValueError("当前模型的贴图已超过 128 MB，请删减贴图后再试。")
+            asset = uuid4().hex
+            textures[asset] = (media_type, data)
+            return asset
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -111,6 +129,15 @@ class Handler(BaseHTTPRequestHandler):
                 self.json({"error": "这个模型已离开当前会话，请重新导入。"}, 410)
                 return
             self.send(200, "application/octet-stream", model.surface.browser_mesh())
+        elif path == "/api/texture":
+            query = parse_qs(url.query)
+            key, asset = (query.get(field, [""])[0] for field in ("id", "asset"))
+            with self.server.lock:
+                image = self.server.textures.get(key, {}).get(asset)
+            if image:
+                self.send(200, *image)
+            else:
+                self.json({"error": "贴图已离开当前会话。"}, 404)
         elif path == "/favicon.ico":
             self.send(204, "image/x-icon", b"")
         else:
@@ -131,7 +158,17 @@ class Handler(BaseHTTPRequestHandler):
             return
         url = urlsplit(self.path)
         try:
-            if url.path == "/api/model":
+            if url.path == "/api/texture":
+                key = parse_qs(url.query).get("id", [""])[0]
+                data = self.payload(MAX_TEXTURE_UPLOAD)
+                if data.startswith(b"\x89PNG\r\n\x1a\n"):
+                    media_type = "image/png"
+                elif data.startswith(b"\xff\xd8\xff"):
+                    media_type = "image/jpeg"
+                else:
+                    raise ValueError("请选择有效的 PNG 或 JPG 图片。")
+                self.json({"asset": self.server.add_texture(key, media_type, data)})
+            elif url.path == "/api/model":
                 name = parse_qs(url.query).get("name", [""])[0]
                 name = name.replace("\\", "/").rsplit("/", 1)[-1]
                 model = Model(name, self.payload(MAX_UPLOAD))
@@ -147,7 +184,20 @@ class Handler(BaseHTTPRequestHandler):
                 if url.path == "/api/labels":
                     self.send(200, "text/csv; charset=utf-8", label_coordinates(model))
                     return
-                options = Options.parse(request, model)
+                with self.server.lock:
+                    textures = dict(self.server.textures.get(key, {}))
+                embed = url.path == "/api/bundle" or request.get("high_res") is True
+
+                def texture_href(asset):
+                    image = textures.get(asset)
+                    if image is None:
+                        raise ValueError("贴图已离开当前会话，请重新添加。")
+                    if embed:
+                        media_type, data = image
+                        return f"data:{media_type};base64,{b64encode(data).decode('ascii')}"
+                    return f"/api/texture?id={key}&asset={asset}"
+
+                options = Options.parse(request, model, texture_href)
                 if url.path == "/api/bundle":
                     self.send(200, "application/zip", bundle(model, options))
                 else:
@@ -161,6 +211,20 @@ class Handler(BaseHTTPRequestHandler):
                 self.json({"error": "接口不存在。"}, 404)
         except MODEL_ERRORS as error:
             self.json({"error": str(error) if isinstance(error, ValueError) else "无法读取该文件或设置。"}, 400)
+
+    def do_DELETE(self):
+        if not self.check_origin():
+            self.json({"error": "请通过本机工作台地址打开。"}, 403)
+            return
+        url = urlsplit(self.path)
+        if url.path != "/api/texture":
+            self.json({"error": "接口不存在。"}, 404)
+            return
+        query = parse_qs(url.query)
+        key, asset = (query.get(field, [""])[0] for field in ("id", "asset"))
+        with self.server.lock:
+            self.server.textures.get(key, {}).pop(asset, None)
+        self.send(204, "application/json", b"")
 
     def log_message(self, format, *args):
         if len(args) >= 2 and str(args[1]).startswith(("4", "5")):

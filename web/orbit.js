@@ -194,6 +194,15 @@ function drawOrbitCuts(ctx, scene, basis, screen, zoom, box, canvas) {
       }
     }
     ctx.globalAlpha = 1;
+    for (const [image, [a, b, c, d, x, y], opacity] of plane.textures) {
+      if (!image.naturalWidth) continue;
+      ctx.save();
+      ctx.transform(transform.a, transform.b, transform.c, transform.d, transform.e, transform.f);
+      ctx.transform(a, b, c, d, x, y);
+      ctx.globalAlpha = opacity;
+      ctx.drawImage(image, -.5, -.5, 1, 1);
+      ctx.restore();
+    }
     const item = scene.planes.length === 1 ? 0 : plane.index;
     if (plane.named || scene.guides && (item % stride === 0 || item === sorted.length - 1)) {
       badges.push([plane, points.reduce((highest, point) => point[1] < highest[1] ? point : highest)]);
@@ -238,6 +247,7 @@ class LiveOrbit {
     this.scene = null;
     this.frame = 0;
     this.active = false;
+    this.textureImages = new Map();
   }
 
   setMesh(id, buffer) {
@@ -252,16 +262,30 @@ class LiveOrbit {
   }
 
   configure(id, scene) {
+    const textures = new Map();
+    const loadImage = (href) => {
+      if (textures.has(href)) return textures.get(href);
+      let image = this.textureImages.get(href);
+      if (!image) {
+        image = new Image();
+        image.onload = () => this.redraw();
+        image.src = href;
+      }
+      textures.set(href, image);
+      return image;
+    };
     this.scene = scene && {
       ...scene, id, materials: orbitMaterials(scene),
       planes: scene.planes.map((plane) => ({
         ...plane,
+        textures: (plane.textures || []).map(([href, matrix, opacity]) => [loadImage(href), matrix, opacity]),
         silhouette: plane.silhouette ? new Path2D(plane.silhouette) : null,
         regions: plane.regions.map(([label, closed, open, active]) => ({
           label, closed: closed ? new Path2D(closed) : null, open: open ? new Path2D(open) : null, active,
         })),
       })),
     };
+    this.textureImages = textures;
   }
 
   start(id, svg) {
@@ -377,6 +401,13 @@ class LiveOrbit {
       for (const corner of plane.corners) {
         includePlanePoint(plane.position, corner);
         if (scene.origins) includePlanePoint(plane.origin, corner);
+      }
+      for (const [, [a, b, c, d, x, y]] of plane.textures) {
+        for (const i of [-.5, .5]) {
+          for (const j of [-.5, .5]) {
+            includePlanePoint(plane.position, [x + i * a + j * c, y + i * b + j * d]);
+          }
+        }
       }
       if (scene.axisGuide) includePlanePoint(plane.position, scene.axisGuide);
     }

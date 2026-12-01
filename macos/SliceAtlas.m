@@ -200,14 +200,19 @@ typedef void (^ExportReply)(id result, NSString *errorMessage);
         completion(nil);
         return;
     }
-    NSOpenPanel *panel = [NSOpenPanel openPanel];
-    panel.title = @"导入 3D 模型";
-    panel.canChooseDirectories = NO;
-    panel.allowsMultipleSelection = NO;
-    panel.allowedContentTypes = @[[UTType typeWithFilenameExtension:@"fbx"], [UTType typeWithFilenameExtension:@"obj"]];
-    [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
-        completion(response == NSModalResponseOK ? panel.URLs : nil);
-    }];
+    [webView evaluateJavaScript:@"Boolean(document.getElementById('texture-dialog')?.open)"
+        completionHandler:^(id editingTexture, NSError *error) {
+            BOOL texture = !error && [editingTexture boolValue];
+            NSOpenPanel *panel = [NSOpenPanel openPanel];
+            panel.title = texture ? @"添加贴图" : @"导入 3D 模型";
+            panel.canChooseDirectories = NO;
+            panel.allowsMultipleSelection = NO;
+            panel.allowedContentTypes = texture ? @[UTTypePNG, UTTypeJPEG]
+                : @[[UTType typeWithFilenameExtension:@"fbx"], [UTType typeWithFilenameExtension:@"obj"]];
+            [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
+                completion(response == NSModalResponseOK ? panel.URLs : nil);
+            }];
+        }];
 }
 
 - (void)beginExportNamed:(NSString *)filename reply:(ExportReply)reply {
